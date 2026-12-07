@@ -40,6 +40,7 @@ from agents.writer_agent import run_writer_agent
 from agents.reviewer_agent import run_reviewer_agent
 from agents.publisher_agent import run_publisher_agent
 from agents.github_publisher import run_github_publisher, init_github_repo, get_github_config
+from agents.body_duplicate_guard import apply_body_duplicate_guard
 
 load_dotenv(ROOT / ".env", override=False)
 
@@ -119,10 +120,28 @@ def run_full_pipeline(
         "scores": [p.get("review_result", {}).get("total_score") for p in reviewed_posts],
     }
 
+    # STAGE 3.5: 본문 중복 검사 (최근 게시글 + 같은 회차) — 발행 전 마지막 관문
+    # 검수 합격분만 대상으로 한다. 같은 회차의 미합격 초안은 발행되지 않으므로
+    # 비교 기준(reference)에 넣지 않아, 정상 글이 초안과 겹쳐 차단되는 일을 피한다.
+    logger.info("\n[STAGE 3.5] 본문 중복 검사 (최근 게시글·같은 회차)")
+    ready_posts = [p for p in reviewed_posts if p.get("review_result", {}).get("pass")]
+    ready_posts, _body_blocked, body_summary = apply_body_duplicate_guard(ready_posts)
+    result_summary["stages"]["body_guard"] = body_summary
+    logger.info(
+        "[BODY-GUARD] 통과=%s 보류=%s 이력=%s편(loaded=%s) 임계값=%s",
+        body_summary["kept"], body_summary["blocked"], body_summary["history_posts"],
+        body_summary["history_loaded"], body_summary["threshold"],
+    )
+    if not ready_posts:
+        raise RuntimeError(
+            "본문 중복 검사 후 발행 가능한 포스트가 0개입니다. "
+            "차단된 글과 매칭된 기존 글은 body_guard 로그를 확인하세요."
+        )
+
     # STAGE 4: 발행 (dry_run=True 이면 github_publisher 내부에서 커밋 차단)
     logger.info(f"\n[STAGE 4] 발행 → {platform_label}" + (" [DRY-RUN]" if dry_run else ""))
     if platform == "github":
-        publish_results = run_github_publisher(reviewed_posts, dry_run=dry_run)
+        publish_results = run_github_publisher(ready_posts, dry_run=dry_run)
         result_summary["stages"]["publisher"] = {
             "platform": "github_pages",
             "dry_run": dry_run,
@@ -134,7 +153,7 @@ def run_full_pipeline(
             "blog_url": next((r.get("blog_url") for r in publish_results if r.get("blog_url") and r.get("blog_url") != "(dry-run)"), None),
         }
     else:
-        publish_results = run_publisher_agent(reviewed_posts)
+        publish_results = run_publisher_agent(ready_posts)
         result_summary["stages"]["publisher"] = {
             "platform": platform,
             "dry_run": dry_run,
@@ -152,6 +171,7 @@ def run_full_pipeline(
     logger.info(f"  주제: {result_summary['stages']['trend']['count']}개")
     logger.info(f"  작성: {result_summary['stages']['writer']['succeeded']}개")
     logger.info(f"  합격: {result_summary['stages']['reviewer']['passed']}개")
+    logger.info(f"  본문 중복 보류: {result_summary['stages']['body_guard']['blocked']}개")
     pub = result_summary["stages"].get("publisher", {})
     label = "[DRY-RUN] 커밋 차단" if dry_run else "발행"
     count = pub.get("dry_run_ready", 0) if dry_run else pub.get("published", 0)
