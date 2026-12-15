@@ -124,14 +124,14 @@ permalink: /about/
         <span class="info-icon">📞</span>
         <div class="info-text">
           <strong>전화</strong>
-          010-4168-0472
+          <a href="tel:010-4168-0472">010-4168-0472</a>
         </div>
       </div>
       <div class="info-item">
         <span class="info-icon">✉️</span>
         <div class="info-text">
           <strong>이메일</strong>
-          wave624@naver.com
+          <a href="mailto:wave624@naver.com">wave624@naver.com</a>
         </div>
       </div>
       <div class="info-item">

@@ -409,6 +409,53 @@ layout: default
     display: block;
   }
 
+  /* ── 글 하단 문의·연락처 ── */
+  .post-contact {
+    margin: 36px 0 0;
+    padding: 22px 24px;
+    background: #f7f9fc;
+    border: 1px solid #d9e2ec;
+    border-radius: 12px;
+  }
+  .post-contact h2 {
+    margin: 0 0 8px !important;
+    padding: 0 0 0 12px !important;
+    border-left: 3px solid var(--hero-accent) !important;
+    font-size: 1.15rem !important;
+  }
+  .post-contact p {
+    margin: 0 0 14px;
+    color: #3c4043;
+    font-size: 0.95rem;
+    line-height: 1.7;
+  }
+  .post-contact-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .post-contact-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 15px;
+    border-radius: 8px;
+    background: #ffffff;
+    border: 1px solid #c9d6e4;
+    color: #16324f;
+    font-size: 0.9rem;
+    font-weight: 600;
+    text-decoration: none;
+    word-break: break-all;
+  }
+  .post-contact-links a:hover {
+    border-color: var(--hero-accent);
+    background: #ffffff;
+  }
+  [data-theme="high-contrast"] .post-contact { background: #ffffff; border-color: #767c85; }
+  [data-theme="high-contrast"] .post-contact p { color: #202124; }
+  [data-theme="high-contrast"] .post-contact-links a { color: #0b2a4a; border-color: #767c85; }
+
   /* ── 태그 ── */
   .post-tags {
     display: flex;
@@ -515,6 +562,19 @@ layout: default
     {% endfor %}
   </div>
   {% endif %}
+
+  <!-- =============================================
+       📞 문의·연락처 — 모든 글 하단 자동 삽입
+       ============================================= -->
+  <section class="post-contact" aria-label="아진네트웍스 문의 연락처">
+    <h2>📞 아진네트웍스 문의</h2>
+    <p>공장자동화·물류자동화 설비 도입, 기술검토, 견적 상담은 아래 연락처로 문의해 주세요.</p>
+    <div class="post-contact-links">
+      <a href="https://www.ajinnetworks.co.kr" target="_blank" rel="noopener">🌐 www.ajinnetworks.co.kr</a>
+      <a href="mailto:wave624@naver.com">✉️ wave624@naver.com</a>
+      <a href="tel:010-4168-0472">📞 010-4168-0472</a>
+    </div>
+  </section>
 
   <!-- =============================================
        🎵 Ajin Soft Rock Ballad — Music Banner
