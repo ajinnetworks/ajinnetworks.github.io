@@ -1,9 +1,9 @@
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE_NAME = 'ajin-blog-' + CACHE_VERSION;
 const STATIC_ASSETS = [
   '/',
   '/assets/css/style.css',
-  '/assets/images/ajin_logo.webp',
+  '/assets/images/ajin_logo_nav.webp',
   '/assets/images/ajin_logo_footer_white.webp',
   '/assets/images/icon-192x192.png',
   '/manifest.json'
