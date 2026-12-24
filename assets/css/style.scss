@@ -437,6 +437,9 @@ body {
   box-shadow: var(--shadow);
   position: relative;
   overflow: hidden;
+  /* 화면 밖 카드의 배치 계산을 미룸 (홈은 전체 글을 한 번에 출력) */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 270px;
 }
 .post-card::before {
   content: '';
@@ -704,7 +707,7 @@ footer p, footer span, footer a,
 
 @media (max-width: 640px) {
   .home-hero .hero-title { font-size: 22px; }
-  .post-card { padding: 20px; }
+  .post-card { padding: 20px; contain-intrinsic-size: auto 380px; }
   .post-header, .post-content { padding: 24px 20px; }
   .post-title { font-size: 22px !important; }
   .post-card-title { font-size: 17px !important; }
