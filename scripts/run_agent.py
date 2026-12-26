@@ -42,7 +42,11 @@ from agents.publisher_agent import run_publisher_agent
 from agents.github_publisher import run_github_publisher, init_github_repo, get_github_config
 from agents.body_duplicate_guard import apply_body_duplicate_guard
 from agents.title_duplicate_guard import apply_title_duplicate_guard
-from agents.daily_publish_guard import check_daily_limit
+from agents.daily_publish_guard import (
+    check_daily_limit,
+    limit_batch_to_allowance,
+    remaining_daily_allowance,
+)
 
 load_dotenv(ROOT / ".env", override=False)
 
@@ -105,8 +109,11 @@ def run_full_pipeline(
         return summary
 
     # STAGE 0: 하루 발행 상한 (KST) — 지연 실행된 schedule·중복 workflow_dispatch 방지
+    # 상한에 닿지 않았어도 남은 허용량(limit - published)이 이번 실행의 최대 발행 수다.
+    daily = None
     if not dry_run:
         daily = check_daily_limit()
+        daily["remaining"] = remaining_daily_allowance(daily)
         result_summary["stages"]["daily_guard"] = daily
         if daily["reached"]:
             logger.info(
@@ -116,8 +123,8 @@ def run_full_pipeline(
             result_summary["skipped"] = {"reason": "daily_limit"}
             return finish(result_summary)
         logger.info(
-            "[DAILY-GUARD] 오늘(%s KST) 자동 발행 %s/%s편 → 진행",
-            daily["date"], daily["published"], daily["limit"],
+            "[DAILY-GUARD] 오늘(%s KST) 자동 발행 %s/%s편 → 남은 허용량 %s편만 진행",
+            daily["date"], daily["published"], daily["limit"], daily["remaining"],
         )
 
     # STAGE 1: 트렌드 수집
@@ -126,9 +133,22 @@ def run_full_pipeline(
         topics = [{"keyword": topic_override, "angle": f"{topic_override} 실용 분석", "reason": "수동 지정", "estimated_search_volume": "unknown"}]
     else:
         topics = run_trend_agent()
+    # 선정 주제도 잔여 허용량을 넘지 않게 자른다 (남는 주제는 글 생성·API 호출 자체를 줄임)
+    topics, trimmed = limit_batch_to_allowance(topics, daily)
+    if trimmed:
+        logger.info(
+            "[DAILY-GUARD] 오늘 잔여 허용량 %s편(%s/%s) → 선정 주제 %s개 중 %s개만 진행",
+            daily["remaining"], daily["published"], daily["limit"],
+            len(topics) + trimmed, len(topics),
+        )
     result_summary["stages"]["trend"] = {"count": len(topics), "topics": [t["keyword"] for t in topics]}
+    if trimmed:
+        result_summary["stages"]["trend"]["capped_from"] = len(topics) + trimmed
     logger.info(f"선정 주제: {[t['keyword'] for t in topics]}")
     if not topics:
+        if daily is not None and daily.get("remaining") == 0:
+            result_summary["skipped"] = {"reason": "daily_limit"}
+            return finish(result_summary)
         logger.warning("최근 글과 겹치지 않는 새 주제가 없어 추가 발행 없이 정상 종료합니다")
         result_summary["skipped"] = {"reason": "no_fresh_topic"}
         return finish(result_summary)
@@ -180,6 +200,19 @@ def run_full_pipeline(
             "제목·주제 중복 검사 후 발행 가능한 포스트가 0개입니다. "
             "차단된 글과 매칭된 기존 글은 body_guard·title_guard 로그를 확인하세요."
         )
+
+    # 발행 직전 마지막 관문: 남은 하루 허용량만큼만 발행한다 (리뷰·중복 가드 이후에도 재확인)
+    ready_posts, trimmed = limit_batch_to_allowance(ready_posts, daily)
+    if trimmed:
+        logger.info(
+            "[DAILY-GUARD] 오늘 잔여 허용량 %s편 → 발행 배치 %s개 중 %s개로 제한",
+            daily["remaining"], len(ready_posts) + trimmed, len(ready_posts),
+        )
+        result_summary["stages"]["daily_guard"]["batch_capped"] = trimmed
+    if not ready_posts:
+        logger.info("[DAILY-GUARD] 오늘 잔여 허용량이 없어 발행 없이 정상 종료")
+        result_summary["skipped"] = {"reason": "daily_limit"}
+        return finish(result_summary)
 
     # STAGE 4: 발행 (dry_run=True 이면 github_publisher 내부에서 커밋 차단)
     logger.info(f"\n[STAGE 4] 발행 → {platform_label}" + (" [DRY-RUN]" if dry_run else ""))

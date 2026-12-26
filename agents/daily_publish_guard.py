@@ -9,6 +9,10 @@ GitHub Actions 의 `schedule` cron 은 부하에 따라 예정 시각(09:00 KST)
 `AI Agent`) 수를 세고, 상한(config blog.daily_post_limit, 기본 3편)에 도달했으면
 발행을 건너뛰게 한다. 실행 경로(schedule·수동)를 구분하지 않으므로 같은 날 두 번째
 실행은 오류 없이(no-op success) 빠져나간다.
+
+상한에 아직 닿지 않았더라도 남은 허용량(`limit - published`)만큼만 배치를 진행한다.
+이전 실행이 1~2편만 발행하고 끝났을 때 다음 실행이 다시 3편을 골라
+하루 5편까지 나가는 일을 막기 위해서다.
 """
 
 import logging
@@ -86,6 +90,24 @@ def published_auto_posts_on(day: date, directory: str | Path | None = None) -> l
 
 def kst_today() -> date:
     return datetime.now(KST).date()
+
+
+def remaining_daily_allowance(daily: dict) -> int:
+    """오늘 상한까지 남은 발행 허용량(편). 이미 상한 이상이면 0."""
+    return max(0, int(daily["limit"]) - int(daily["published"]))
+
+
+def limit_batch_to_allowance(items: list, daily: dict | None) -> tuple[list, int]:
+    """배치를 오늘 잔여 허용량까지만 앞에서부터 남긴다.
+
+    daily(check_daily_limit 결과)가 없으면(dry-run 등) 그대로 둔다.
+    반환: (남긴 목록, 잘라낸 개수)
+    """
+    items = list(items)
+    if not daily:
+        return items, 0
+    kept = items[:remaining_daily_allowance(daily)]
+    return kept, len(items) - len(kept)
 
 
 def check_daily_limit(
