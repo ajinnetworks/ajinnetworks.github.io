@@ -41,6 +41,8 @@ from agents.reviewer_agent import run_reviewer_agent
 from agents.publisher_agent import run_publisher_agent
 from agents.github_publisher import run_github_publisher, init_github_repo, get_github_config
 from agents.body_duplicate_guard import apply_body_duplicate_guard
+from agents.title_duplicate_guard import apply_title_duplicate_guard
+from agents.daily_publish_guard import check_daily_limit
 
 load_dotenv(ROOT / ".env", override=False)
 
@@ -96,6 +98,28 @@ def run_full_pipeline(
 
     result_summary = {"run_at": start_time.isoformat(), "platform": platform, "dry_run": dry_run, "stages": {}}
 
+    def finish(summary: dict) -> dict:
+        summary["elapsed_seconds"] = round((datetime.now() - start_time).total_seconds(), 1)
+        summary_path = _log_dir / f"summary_{start_time.strftime('%Y%m%d_%H%M%S')}.json"
+        summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        return summary
+
+    # STAGE 0: 하루 발행 상한 (KST) — 지연 실행된 schedule·중복 workflow_dispatch 방지
+    if not dry_run:
+        daily = check_daily_limit()
+        result_summary["stages"]["daily_guard"] = daily
+        if daily["reached"]:
+            logger.info(
+                "[DAILY-GUARD] 오늘(%s KST) 자동 발행 %s편 ≥ 상한 %s편 → 추가 발행 없이 정상 종료",
+                daily["date"], daily["published"], daily["limit"],
+            )
+            result_summary["skipped"] = {"reason": "daily_limit"}
+            return finish(result_summary)
+        logger.info(
+            "[DAILY-GUARD] 오늘(%s KST) 자동 발행 %s/%s편 → 진행",
+            daily["date"], daily["published"], daily["limit"],
+        )
+
     # STAGE 1: 트렌드 수집
     logger.info("\n[STAGE 1] 트렌드 수집 & 주제 선정")
     if topic_override:
@@ -104,6 +128,10 @@ def run_full_pipeline(
         topics = run_trend_agent()
     result_summary["stages"]["trend"] = {"count": len(topics), "topics": [t["keyword"] for t in topics]}
     logger.info(f"선정 주제: {[t['keyword'] for t in topics]}")
+    if not topics:
+        logger.warning("최근 글과 겹치지 않는 새 주제가 없어 추가 발행 없이 정상 종료합니다")
+        result_summary["skipped"] = {"reason": "no_fresh_topic"}
+        return finish(result_summary)
 
     # STAGE 2: 작성
     logger.info("\n[STAGE 2] 포스트 작성")
@@ -136,6 +164,21 @@ def run_full_pipeline(
         raise RuntimeError(
             "본문 중복 검사 후 발행 가능한 포스트가 0개입니다. "
             "차단된 글과 매칭된 기존 글은 body_guard 로그를 확인하세요."
+        )
+
+    # STAGE 3.6: 제목·주제 중복 검사 (전체 기존 글 + 같은 회차) — 발행 전 마지막 관문
+    logger.info("\n[STAGE 3.6] 제목·주제 중복 검사 (전체 기존 글·같은 회차)")
+    ready_posts, _title_blocked, title_summary = apply_title_duplicate_guard(ready_posts)
+    result_summary["stages"]["title_guard"] = title_summary
+    logger.info(
+        "[TITLE-GUARD] 통과=%s 보류=%s 이력=%s편(loaded=%s) 최근=%s편",
+        title_summary["kept"], title_summary["blocked"], title_summary["history_posts"],
+        title_summary["history_loaded"], title_summary["recent_posts"],
+    )
+    if not ready_posts:
+        raise RuntimeError(
+            "제목·주제 중복 검사 후 발행 가능한 포스트가 0개입니다. "
+            "차단된 글과 매칭된 기존 글은 body_guard·title_guard 로그를 확인하세요."
         )
 
     # STAGE 4: 발행 (dry_run=True 이면 github_publisher 내부에서 커밋 차단)
@@ -172,6 +215,7 @@ def run_full_pipeline(
     logger.info(f"  작성: {result_summary['stages']['writer']['succeeded']}개")
     logger.info(f"  합격: {result_summary['stages']['reviewer']['passed']}개")
     logger.info(f"  본문 중복 보류: {result_summary['stages']['body_guard']['blocked']}개")
+    logger.info(f"  제목 중복 보류: {result_summary['stages']['title_guard']['blocked']}개")
     pub = result_summary["stages"].get("publisher", {})
     label = "[DRY-RUN] 커밋 차단" if dry_run else "발행"
     count = pub.get("dry_run_ready", 0) if dry_run else pub.get("published", 0)
@@ -225,6 +269,10 @@ def main():
         run_full_pipeline(dry_run=True, platform=args.platform)
     elif args.mode == "once":
         summary = run_full_pipeline(dry_run=False, platform=args.platform)
+        if summary.get("skipped"):
+            # 하루 상한 도달·새 주제 없음: 추가 발행 없이 정상 종료 (no-op success)
+            logger.info("발행 건너뜀: %s", summary["skipped"].get("reason"))
+            return
         if args.platform == "github":
             publisher = summary["stages"]["publisher"]
             if publisher["failed"] or not (publisher["published"] or publisher["duplicates_skipped"]):

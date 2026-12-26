@@ -97,21 +97,28 @@ class TestSelectionGuard:
 
 
 class TestEvergreenExhaustion:
-    def test_all_evergreen_recently_used_reuses_oldest_first(self):
-        # 최신순 제목: 0번이 가장 최근. 모든 상시 주제가 최근에 쓰인 상태
+    def test_all_evergreen_recently_used_is_not_reused(self):
+        # 2026-12-26: 모든 상시 주제가 최근에 쓰였어도 오래전 주제를 다시 넣지 않는다
+        # (예전에는 재사용해 같은 시리즈가 매일 새 제목으로 발행됐다).
         recent = [f"{kw} 실무 가이드" for kw in EVERGREEN]
         c = build_candidates(trends("k-라면"), EVERGREEN, 3, recent, date(2026, 11, 26))
-        assert len(c) == 6  # 발행이 멈추지 않음
-        assert all(x["source"] == "evergreen_reuse" for x in c)
-        # 가장 오래전에 쓴 것(목록 끝)부터
-        assert [x["keyword"] for x in c] == list(reversed(EVERGREEN))[:6]
+        assert c == [], c
 
-    def test_fresh_topics_preferred_over_reuse(self):
+    def test_series_variant_titles_are_treated_as_covered_topics(self):
+        # 키워드가 최근 글 제목과 글자 그대로 같지 않아도(시리즈 제목 변형) 커버된 주제로 본다
+        recent = [
+            "AMR 도입 전 필수 관문, 현장 물류 동선 분석과 병목 구간 진단 방법",
+            "공정 자동화 견적 요청 시 반드시 준비해야 할 기술 자료 체크리스트",
+        ]
+        evergreen = ["AMR 도입 전 물류 동선 분석", "공정 자동화 견적 요청 시 준비할 자료", EVERGREEN[0]]
+        c = build_candidates([], evergreen, 3, recent, date(2026, 12, 26))
+        assert [x["keyword"] for x in c] == [EVERGREEN[0]], c
+
+    def test_fresh_topics_returned_without_reusing_used_ones(self):
         recent = [f"{kw} 가이드" for kw in EVERGREEN[:5]]
         c = build_candidates([], EVERGREEN, 3, recent, date(2026, 11, 26))
-        sources = [x["source"] for x in c]
-        assert sources[:2] == ["evergreen", "evergreen"]  # 남은 신규 2개 먼저
-        assert sources[2:] == ["evergreen_reuse"] * 4
+        assert sorted(x["keyword"] for x in c) == sorted(EVERGREEN[5:])
+        assert all(x["source"] == "evergreen" for x in c)
 
 
 class TestModelSelection:

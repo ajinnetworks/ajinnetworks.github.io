@@ -29,6 +29,12 @@ if sys.stderr.encoding != 'utf-8':
 
 
 from agents.writer_agent import is_valid_topic, EXCLUDE_KEYWORDS, CATEGORY_KEYWORDS
+from agents.title_duplicate_guard import (
+    RECENT_POSTS,
+    find_covered_topic,
+    load_published_titles,
+    recent_titles_from,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,32 +71,18 @@ def is_domain_relevant(keyword: str) -> bool:
     return any(_norm(term) in k for term in DOMAIN_TERMS)
 
 
-def load_recent_titles(limit: int = 60) -> list[str]:
-    """최근 발행 포스트 제목(front matter title) 목록. 실패 시 빈 목록."""
-    titles = []
+def load_recent_titles(limit: int = RECENT_POSTS) -> list[str]:
+    """최근 발행 포스트 제목(front matter title) 목록, 최신순. 실패 시 빈 목록."""
     try:
-        for path in sorted(POSTS_DIR.glob("*.md"), reverse=True)[:limit]:
-            lines = path.read_text(encoding="utf-8").splitlines()
-            # front matter(--- ... ---) 안에서만 찾는다. 키가 알파벳순이라 title이 뒤쪽에 있음.
-            end = lines.index("---", 1) if lines[:1] == ["---"] and "---" in lines[1:] else 0
-            for line in lines[1:end]:
-                if line.startswith("title:"):
-                    titles.append(line[6:].strip().strip("'\""))
-                    break
+        return recent_titles_from(load_published_titles(), limit=limit)
     except OSError as e:
         logger.warning(f"최근 포스트 제목 로드 실패 (무시): {e}")
-    return titles
+        return []
 
 
-def _recently_used(keyword: str, recent_titles: list[str]) -> bool:
-    k = _norm(keyword)
-    return any(k and k in _norm(t) for t in recent_titles)
-
-
-def _last_used_rank(keyword: str, recent_titles: list[str]) -> int:
-    """recent_titles(최신순)에서 처음 등장한 위치. 클수록 오래전에 쓴 주제."""
-    k = _norm(keyword)
-    return next((i for i, t in enumerate(recent_titles) if k and k in _norm(t)), len(recent_titles))
+def _recent_duplicate(keyword: str, recent_titles: list[str]) -> Optional[dict]:
+    """최근 제목에 이미 다뤄진 주제인지. 겹치면 근거 dict, 아니면 None."""
+    return find_covered_topic(keyword, recent_titles)
 
 
 def build_candidates(
@@ -102,7 +94,12 @@ def build_candidates(
 ) -> list[dict]:
     """
     주제 후보 생성: 도메인 관련 트렌드만 남기고, 부족하면 상시 주제(evergreen)로 채운다.
-    최근 발행 제목과 겹치는 후보는 제외. 상시 주제는 날짜 기준으로 순서를 섞어 매회 달라지게 한다.
+    최근 발행 제목과 겹치는 주제(같은 시리즈의 다른 제목 포함)는 제외한다.
+    상시 주제는 날짜 기준으로 순서를 섞어 매회 달라지게 한다.
+
+    최근에 쓴 주제는 다시 후보로 넣지 않는다(예전에는 오래전 주제를 재사용해
+    같은 시리즈가 매일 새 제목으로 발행됐다). 새 후보가 없으면 빈 목록을 돌려주고,
+    호출부(run_trend_agent)가 발행을 건너뛴다.
     """
     seen = set()
     candidates = []
@@ -112,29 +109,33 @@ def build_candidates(
             continue
         if not is_valid_topic(kw) or not is_domain_relevant(kw):
             continue
-        if _recently_used(kw, recent_titles):
+        duplicate = _recent_duplicate(kw, recent_titles)
+        if duplicate:
+            logger.info(
+                "[TOPIC-GUARD] 트렌드 후보 제외 '%s' ~ '%s' (%s)",
+                kw, duplicate["matched"], duplicate["reason"],
+            )
             continue
         seen.add(_norm(kw))
         candidates.append({"keyword": kw, "source": t.get("source", "trend")})
 
     want = max(top_n * 2, top_n + 3)
     if len(candidates) < want:
-        fresh = [e for e in evergreen if _norm(e) not in seen and not _recently_used(e, recent_titles)]
+        fresh = [e for e in evergreen if _norm(e) not in seen and not _recent_duplicate(e, recent_titles)]
         random.Random((today or date.today()).toordinal()).shuffle(fresh)
-        # 상시 주제가 모두 최근에 쓰였으면 가장 오래전에 쓴 것부터 재사용 (발행이 멈추지 않게)
-        reused = sorted(
-            (e for e in evergreen if _norm(e) not in seen and _recently_used(e, recent_titles)),
-            key=lambda e: _last_used_rank(e, recent_titles), reverse=True,
-        )
-        for kw, source in [(k, "evergreen") for k in fresh] + [(k, "evergreen_reuse") for k in reused]:
+        for kw in fresh:
             if len(candidates) >= want:
                 break
             if _norm(kw) in seen:
                 continue
             seen.add(_norm(kw))
-            candidates.append({"keyword": kw, "source": source})
-        if any(c["source"] == "evergreen_reuse" for c in candidates):
-            logger.warning("상시 주제가 부족해 오래전에 쓴 주제를 재사용합니다: config trend.evergreen_topics 보강 권장")
+            candidates.append({"keyword": kw, "source": "evergreen"})
+        if len(candidates) < want:
+            logger.warning(
+                "최근 글과 겹치지 않는 새 상시 주제가 부족합니다(후보 %s/%s): "
+                "config trend.evergreen_topics 보강 권장",
+                len(candidates), want,
+            )
     return candidates
 
 
@@ -331,7 +332,11 @@ def run_trend_agent(blog_domain: Optional[str] = None) -> list[dict]:
         f"{len(candidates) - from_trends}개 → 후보 {len(candidates)}개 Gemini 전달"
     )
     if not candidates:
-        raise RuntimeError("도메인 주제 후보 없음: config trend.evergreen_topics를 확인하세요")
+        logger.warning(
+            "도메인 주제 후보 없음: 최근 글과 겹치지 않는 새 주제가 없습니다. "
+            "추가 발행 없이 종료합니다 — config trend.evergreen_topics 보강 필요"
+        )
+        return []
 
     selected = select_topics_via_gemini(
         raw_trends=candidates,
