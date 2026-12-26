@@ -65,7 +65,7 @@ STOPWORDS = frozenset({
     "운영", "관리", "설계", "계산", "이해", "알아보기", "총정리", "완벽", "완전", "쉬운",
     "쉽게", "초보", "기본", "기초", "3가지", "4가지", "5가지", "및", "그리고", "어떤",
     "어떻게", "무엇", "모든", "함께", "대한", "통한", "있는", "해야", "할", "하는", "것",
-    "가이드라인", "프로세스", "체계", "방법론", "정리", "문제", "해결", "대책", "방지",
+    "가이드라인", "프로세스", "체계", "방법론", "문제", "해결", "대책", "방지", "vs",
 })
 
 # 조사는 토큰에서 떼어내지 않고("온도"→"온" 같은 훼손 방지) 맞춤 비교할 때만 허용한다.
@@ -100,27 +100,27 @@ def _ngrams(normalized: str, size: int = NGRAM_SIZE) -> set[str]:
 
 
 def content_tokens(text: str) -> set[str]:
-    """제목 상용어·조사를 뺀 내용 토큰 집합."""
+    """제목 상용어·조사를 뺀 내용 토큰 집합.
+
+    토큰에서 조사를 떼어내지 않는다("해상도"→"해상" 같은 훼손 방지).
+    조사가 붙은 토큰은 `_tokens_match` 에서 맞춤 비교한다.
+    """
     normalized_text = unicodedata.normalize("NFKC", text or "").lower()
     tokens = set()
     for word in _SPLIT.split(normalized_text):
         word = _CLEAN.sub("", word)
-        if not word:
+        if not word or word in STOPWORDS or _is_stopword_with_particle(word):
             continue
-        if word in STOPWORDS:
-            continue
-        stem = None
-        for particle in PARTICLES:
-            if len(word) > len(particle) + 1 and word.endswith(particle):
-                stem = word[:-len(particle)]
-                break
-        if stem is not None:
-            if stem in STOPWORDS:
-                continue
-            tokens.add(stem)
-        else:
-            tokens.add(word)
+        tokens.add(word)
     return tokens
+
+
+def _is_stopword_with_particle(word: str) -> bool:
+    for particle in PARTICLES:
+        if len(word) > len(particle) + 1 and word.endswith(particle):
+            if word[:-len(particle)] in STOPWORDS:
+                return True
+    return False
 
 
 def _tokens_match(a: str, b: str) -> bool:
